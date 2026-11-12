@@ -2,9 +2,10 @@ import pytest
 import torch
 from torch._dynamo.testing import CompileCounterWithBackend
 
-from humming import dtypes
+from humming import dtypes, ops
 from humming.config import ComputeConfig, GemmType, LayerConfig, MmaType, WeightScale2Type
 from humming.config.mma import get_default_mma_type
+from humming.device import current_device
 from humming.forward import humming_forward
 from humming.testing import (
     KernelTestCase,
@@ -354,3 +355,52 @@ def test_output_chunk_rows(
     shape_ms = (17, 13 * block_m + 1)
     results = KernelTestRunner(case).run(shape_ms)
     assert_kernel_test_shape_coverage(results, shape_ms)
+
+
+def test_stream_k_locks_cover_merged_wave(monkeypatch):
+    """The launcher's locks minimum must cover a full extra wave merged into Stream-K (#201)."""
+    skip_if_unsupported(a_dtype=dtypes.bfloat16, mma_type="mma", use_tma=False)
+    if current_device.sm_version != 89:
+        pytest.skip("the 1.5x merge rule is SM89-only")
+    layer = LayerConfig(
+        shape_n=768,
+        shape_k=1024,
+        a_dtype=dtypes.bfloat16,
+        b_dtype=dtypes.uint4,
+        c_dtype=dtypes.bfloat16,
+        weight_scale_group_size=128,
+    )
+    config = dict(
+        mma_type="mma",
+        block_shape=(128, 256, 64),
+        warp_shape=(64, 64, 64),
+        num_stages=2,
+        num_sms=6,
+        num_ctas_per_sm=1,
+        use_tma=False,
+        use_stream_k=True,
+    )
+    monkeypatch.setenv("HUMMING_TEST_TUNING_SOURCE", "heuristic")
+    monkeypatch.setattr("humming.testing.tuning.get_heuristics_config", lambda *args, **kwargs: config)
+    # 6 CTAs, 3x3 tiles: remainder 3 passes SM89's 3 * 2 <= 6 rule, so all 9 tiles are Stream-K.
+    num_locks = 9
+    buffer = torch.zeros(num_locks + 32, dtype=torch.int32, device="cuda")
+    buffer[num_locks:] = 1 << 30  # a lock read past the minimum spins on this
+    sized_locks = buffer[: num_locks - 1]
+    launch_kernel = ops.launch_kernel
+    monkeypatch.setattr(
+        ops, "launch_kernel", lambda **kwargs: launch_kernel(**{**kwargs, "locks": sized_locks})
+    )
+    runner = KernelTestRunner(
+        KernelTestCase(
+            name="stream-k-merged-wave",
+            layer_config=layer,
+            compute_config=ComputeConfig(gemm_type=GemmType.DENSE),
+        ),
+    )
+    with pytest.raises(RuntimeError, match="kernel launch failed") as exc_info:
+        runner.run((384,))
+    assert f"at least {num_locks} int32 elements, got {num_locks - 1}" in str(exc_info.value.__cause__)
+    sized_locks = buffer[:num_locks]
+    runner.run((384,))
+    assert (buffer[num_locks:] == 1 << 30).all()

@@ -158,6 +158,11 @@ public:
   static constexpr uint32_t kNumOutputWarpgroups = M_WARPS * (BlockShape::N / WarpShape::N) / 4;
   static constexpr bool kUseWarpgroupOutput = TuningConfig::kMmaType == MmaType::WGMMA && kNumOutputWarpgroups > 1 && !TuningConfig::kOutputChunkRows;
   static constexpr uint32_t kNumStreamKLocksPerTile = kUseWarpgroupOutput ? kNumOutputWarpgroups : 1;
+  // Stream-K merges the previous full wave when remainder * kStreamKMergeDivisor <= num_cta_groups.
+  static constexpr uint32_t kStreamKMergeDivisor =
+      LayerConfig::kSmVersion == 89 && !TuningConfig::kUseTmaC                                    ? 2
+      : LayerConfig::kSmVersion >= 100 && LayerConfig::kSmVersion < 110 && TuningConfig::kUseTmaC ? 1
+                                                                                                  : 10;
   static constexpr uint32_t kOutputTileRows = kUseWarpgroupOutput ? WarpShape::M : kOutputRows;
   static constexpr uint32_t kWarpgroupStoreColumns = M_WARPS == 1 ? WarpShape::N * 4 : 64;
   static constexpr uint32_t kOutputTileColumns = kUseWarpgroupOutput ? kWarpgroupStoreColumns : (TuningConfig::kMmaType == MmaType::UMMA && TuningConfig::kOutputChunkRows ? 128 : BlockShape::N);

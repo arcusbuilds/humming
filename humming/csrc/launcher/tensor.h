@@ -258,7 +258,7 @@ inline void check_tensor_locks(std::optional<Tensor> &tensor, KernelData &kernel
   check_tensor_common(tensor.value(), "locks", dev, ScalarType::Int);
   const uint32_t cluster_size = kernel_data.multi_cast_size_a * kernel_data.multi_cast_size_b * kernel_data.umma_cta_group_size;
   const uint32_t num_cta_groups = num_ctas / cluster_size;
-  const uint64_t max_stream_k_tiles = uint64_t(num_cta_groups + num_cta_groups / 10) * cluster_size;
+  const uint64_t max_stream_k_tiles = uint64_t(num_cta_groups + num_cta_groups / kernel_data.stream_k_merge_divisor) * cluster_size;
   const uint64_t required_locks = max_stream_k_tiles * kernel_data.num_stream_k_locks_per_tile;
   ASSERT_CHECK(uint64_t(tensor->numel()) >= required_locks, "locks requires at least ", required_locks, " int32 elements, got ", tensor->numel());
 };
